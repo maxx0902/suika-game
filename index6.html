@@ -1,0 +1,297 @@
+<!doctype html>
+<html lang="ja">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no"/>
+<title>スイカゲーム - GO修正版</title>
+<style>
+  :root{ --bg:#0f172a; --panel:#111827ee; --bad:#ef4444; --ink:#e5e7eb; }
+  html,body{margin:0;height:100%;background:var(--bg);color:var(--ink);font-family:system-ui,-apple-system,"Segoe UI",Roboto,"Hiragino Sans","Noto Sans JP",sans-serif;}
+  #wrap{position:relative;max-width:480px;margin:0 auto;height:100dvh;display:flex;flex-direction:column;}
+  header{display:flex;align-items:center;justify-content:space-between;padding:10px 12px;gap:8px}
+  .card{background:var(--panel);backdrop-filter: blur(6px);border:1px solid #ffffff20;border-radius:12px;padding:8px 12px;display:flex;align-items:center;gap:10px}
+  #next{display:flex;align-items:center;gap:8px}
+  #next .bubble{width:28px;height:28px;border-radius:50%;display:grid;place-items:center;font-size:18px;border:2px solid #00000022}
+  button{all:unset;cursor:pointer;padding:8px 12px;border-radius:10px;background:#1f2937;border:1px solid #ffffff22;color:#e5e7eb}
+  button:hover{background:#374151}
+  #canvasHost{position:relative;flex:1;display:grid;place-items:center;padding:8px}
+  canvas{width:100%;height:100%;max-width:480px;max-height:calc(100dvh - 92px);background:linear-gradient(#0b1226,#0b1226 70%,#0c142b)}
+  #dropGuide{position:absolute;top:46px;left:0;right:0;pointer-events:none;display:grid;place-items:center}
+  #guideDot{width:18px;height:18px;border-radius:50%;border:2px dashed #ffffffaa;box-shadow:0 0 12px #ffffff66 inset}
+  #topLine{position:absolute;top:68px;left:50%;transform:translateX(-50%);width:min(480px,100% - 16px);height:0;border-top:3px solid var(--bad);opacity:.9;pointer-events:none}
+  #gameover{position:absolute;inset:0;display:none;place-items:center;background:#00000066;backdrop-filter: blur(4px)}
+  #gameover .panel{background:#0b1226;border:1px solid #ffffff22;border-radius:14px;padding:18px 16px;max-width:90%;text-align:center}
+  #legend{position:absolute;bottom:8px;left:50%;transform:translateX(-50%);display:flex;gap:6px;opacity:.75}
+  #legend .mini{width:16px;height:16px;border-radius:50%;border:1px solid #00000033}
+  #loading{position:absolute;inset:0;display:grid;place-items:center}
+  #loading .panel{background:#0b1226;border:1px solid #ffffff22;border-radius:14px;padding:18px 16px;max-width:90%;text-align:center}
+  #error{position:absolute;inset:0;display:none;place-items:center;background:#00000066}
+  #error .panel{background:#0b1226;border:1px solid #ffffff22;border-radius:14px;padding:18px 16px;max-width:92%;}
+  #error code{background:#111827;padding:2px 6px;border-radius:6px}
+</style>
+</head>
+<body>
+<div id="wrap">
+  <header id="uiHeader">
+    <div class="card">Score: <span id="score">0</span></div>
+    <div class="card" id="next">Next:
+      <div class="bubble" id="next1"></div>
+      <div class="bubble" id="next2" style="opacity:.6"></div>
+    </div>
+    <div><button id="retryBtn" title="リトライ">↻</button></div>
+  </header>
+
+  <div id="canvasHost">
+    <div id="topLine"></div>
+    <div id="dropGuide"><div id="guideDot"></div></div>
+    <div id="legend"></div>
+    <div id="gameover">
+      <div class="panel">
+        <h2>Game Over</h2>
+        <p>スコア <strong id="finalScore">0</strong></p>
+        <button id="again">もう一度</button>
+      </div>
+    </div>
+
+    <div id="loading"><div class="panel"><strong>読み込み中...</strong><br/>進まない場合はCDNブロックの可能性があります。</div></div>
+    <div id="error">
+      <div class="panel">
+        <h3 style="margin:0 0 8px">初期化に失敗しました</h3>
+        <p style="margin:0 0 10px">物理エンジン（Matter.js）が読み込めませんでした。</p>
+        <ul style="margin:0 0 10px 18px">
+          <li>別ブラウザ（Chrome/Safari/Edge）で開く</li>
+          <li>ローカルサーバで起動：<code>python -m http.server</code> → <code>http://localhost:8000</code></li>
+        </ul>
+        <button id="retryLoad">再試行</button>
+      </div>
+    </div>
+  </div>
+</div>
+
+<script>
+(function(){
+  const cdns = [
+    "https://cdn.jsdelivr.net/npm/matter-js@0.20.0/build/matter.min.js",
+    "https://unpkg.com/matter-js@0.20.0/build/matter.min.js",
+    "https://cdnjs.cloudflare.com/ajax/libs/matter-js/0.20.0/matter.min.js"
+  ];
+  let idx = 0;
+  function inject(src, cb){
+    const s = document.createElement('script');
+    s.src = src; s.async = true; s.defer = true;
+    s.onload = () => cb(null);
+    s.onerror = () => cb(new Error('load error: '+src));
+    document.head.appendChild(s);
+  }
+  function tryLoad(){
+    document.getElementById('error').style.display = 'none';
+    (function next(){
+      if (window.Matter){ document.getElementById('loading').style.display='none'; return startGame(); }
+      if (idx >= cdns.length){ document.getElementById('loading').style.display='none'; document.getElementById('error').style.display='grid'; return; }
+      inject(cdns[idx++], next);
+    })();
+  }
+  document.getElementById('retryLoad')?.addEventListener('click', ()=>{ idx=0; tryLoad(); });
+
+  function startGame(){
+    const {Engine, Render, Runner, World, Bodies, Events, Body, Composite} = Matter;
+
+    const FRUITS = [
+      {label:'🍒', r:14,  color:'#f87171', score:1},
+      {label:'🍓', r:18,  color:'#ef4444', score:2},
+      {label:'🍇', r:22,  color:'#8b5cf6', score:4},
+      {label:'🍊', r:26,  color:'#f59e0b', score:8},
+      {label:'🍋', r:30,  color:'#facc15', score:12},
+      {label:'🍎', r:36,  color:'#ef4444', score:18},
+      {label:'🍑', r:44,  color:'#fb7185', score:26},
+      {label:'🍈', r:54,  color:'#34d399', score:36},
+      {label:'🍍', r:66,  color:'#fbbf24', score:48},
+      {label:'🍉', r:80,  color:'#22c55e', score:64}
+    ];
+    const MAX_INDEX = FRUITS.length - 1;
+    const FIRST_POOL_MAX = 5;
+
+    const canvasHost = document.getElementById('canvasHost');
+    const scoreEl = document.getElementById('score');
+    const next1El = document.getElementById('next1');
+    const next2El = document.getElementById('next2');
+    const guideDot = document.getElementById('guideDot');
+    const gameoverEl = document.getElementById('gameover');
+    const finalScoreEl = document.getElementById('finalScore');
+    const retryBtn = document.getElementById('retryBtn');
+    const againBtn = document.getElementById('again');
+    const legendEl = document.getElementById('legend');
+
+    let W = Math.min(480, canvasHost.clientWidth - 16);
+    let H = Math.min(window.innerHeight - 92, 800);
+    const PADDING = 8, FLOOR_H = 18, WALL_THICK = 20;
+    const SENSOR_Y = 66, DROP_Y = 30;
+    const REST_MS = 800;       // 赤線より上で静止していたら終了するまでの時間
+    const REST_VEL = 0.12;     // 静止とみなす速度
+    const CHECK_DT = 200;      // 監視間隔
+
+    const engine = Engine.create({gravity:{x:0,y:1}});
+    const render = Render.create({
+      element: canvasHost, engine,
+      options:{ width: W, height: H, wireframes:false, background:'transparent', pixelRatio: window.devicePixelRatio || 1 }
+    });
+    const runner = Runner.create();
+    render.canvas.style.borderRadius = '14px';
+
+    let score = 0, canDrop = true, currentX = W/2;
+    let nextQueue = [randIx(), randIx()];
+    let topSensor; const mergeCooldown = new Set();
+    const restCounters = new Map(); // body.id -> 経過時間(ms)
+    let watchdogTimer = null;
+
+    function buildBounds(){
+      const left = Bodies.rectangle(PADDING, H/2, WALL_THICK, H, {isStatic:true, render:{fillStyle:'#0b1326'}});
+      const right = Bodies.rectangle(W-PADDING, H/2, WALL_THICK, H, {isStatic:true, render:{fillStyle:'#0b1326'}});
+      const floor = Bodies.rectangle(W/2, H - FLOOR_H/2, W, FLOOR_H, {isStatic:true, restitution:0.0, render:{fillStyle:'#0b1326'}});
+      World.add(engine.world, [left,right,floor]);
+      topSensor = Bodies.rectangle(W/2, SENSOR_Y, W - PADDING*2, 4, {isStatic:true, isSensor:true, render:{visible:false}});
+      World.add(engine.world, topSensor);
+    }
+
+    function fruit(ix,x,y){
+      const f = FRUITS[ix];
+      const b = Bodies.circle(x,y,f.r,{restitution:0, friction:0.002, frictionStatic:0.4, frictionAir:0.001, render:{fillStyle:f.color,strokeStyle:'#00000040',lineWidth:2}});
+      b.plugin={fruitIndex:ix}; return b;
+    }
+
+    function randIx(){ const w=[]; for(let i=0;i<FIRST_POOL_MAX;i++) w.push(FIRST_POOL_MAX-i);
+      let s=w.reduce((a,b)=>a+b,0), r=Math.random()*s; for(let i=0;i<FIRST_POOL_MAX;i++){ r-=w[i]; if(r<=0) return i;} return 0; }
+
+    function updateNext(){ const [i1,i2]=nextQueue;
+      next1El.textContent=FRUITS[i1].label; next1El.style.background=FRUITS[i1].color;
+      next2El.textContent=FRUITS[i2].label; next2El.style.background=FRUITS[i2].color; }
+
+    function renderLegend(){ legendEl.innerHTML=''; FRUITS.forEach(f=>{const d=document.createElement('div'); d.className='mini'; d.style.background=f.color; d.title=f.label; legendEl.appendChild(d);}); }
+
+    function addScore(n){ score+=n; scoreEl.textContent=score; }
+
+    function drop(e){
+      if(!canDrop) return;
+      if (e && (e.target.closest('#gameover,header'))) return;
+      canDrop=false;
+      const ix=nextQueue.shift(); nextQueue.push(randIx()); updateNext();
+      const b=fruit(ix, clamp(currentX, 40, W-40), DROP_Y);
+      World.add(engine.world, b);
+      Body.applyForce(b, b.position, {x:(Math.random()-0.5)*0.002, y:0});
+      setTimeout(()=>{canDrop=true;},300);
+    }
+
+    function tryMerge(a,b){
+      const ia=a.plugin?.fruitIndex, ib=b.plugin?.fruitIndex;
+      if(ia==null||ib==null||ia!==ib||ia>=MAX_INDEX) return;
+      const key = a.id<b.id?`${a.id}-${b.id}`:`${b.id}-${a.id}`;
+      if(mergeCooldown.has(key)) return; mergeCooldown.add(key); setTimeout(()=>mergeCooldown.delete(key),200);
+      const nextIx=ia+1, pos={x:(a.position.x+b.position.x)/2,y:(a.position.y+b.position.y)/2}, v={x:(a.velocity.x+b.velocity.x)/2,y:(a.velocity.y+b.velocity.y)/2};
+      World.remove(engine.world,a); World.remove(engine.world,b);
+      const m=fruit(nextIx,pos.x,pos.y); World.add(engine.world,m); Body.setVelocity(m,v);
+      addScore(FRUITS[nextIx].score);
+    }
+
+    function setupEvents(){
+      Events.on(engine,'collisionStart',(ev)=>{
+        ev.pairs.forEach(p=>{
+          const {bodyA:a, bodyB:b}=p;
+          tryMerge(a,b);
+          // 上向きでセンサーを跨いだら即終了（従来ロジック）
+          const upHitA=(a===topSensor && b?.plugin?.fruitIndex!=null && b.velocity.y < -0.25);
+          const upHitB=(b===topSensor && a?.plugin?.fruitIndex!=null && a.velocity.y < -0.25);
+          if(upHitA||upHitB) endGame();
+        });
+      });
+    }
+
+    // ---- 監視ロジック：赤線より上に静止したら終了 ----
+    function watchdogStart(){
+      watchdogStop();
+      watchdogTimer = setInterval(()=>{
+        if (gameoverEl.style.display==='grid') return;
+        const bodies = Composite.allBodies(engine.world);
+        let anyoneRestingAbove = false;
+        for (const b of bodies){
+          if (!b.plugin?.fruitIndex && b.plugin?.fruitIndex!==0) continue;
+          const top = b.position.y - (b.circleRadius||0);
+          if (top <= 68){ // 赤線（CSSと合わせる）
+            const vy = Math.abs(b.velocity.y);
+            // ほぼ静止
+            if (vy <= REST_VEL){
+              const t = (restCounters.get(b.id)||0) + CHECK_DT;
+              restCounters.set(b.id, t);
+              if (t >= REST_MS){ anyoneRestingAbove = true; break; }
+            } else {
+              restCounters.set(b.id, 0);
+            }
+          } else {
+            restCounters.set(b.id, 0);
+          }
+        }
+        if (anyoneRestingAbove) endGame();
+      }, CHECK_DT);
+    }
+    function watchdogStop(){ if (watchdogTimer){ clearInterval(watchdogTimer); watchdogTimer=null; } restCounters.clear(); }
+
+    function endGame(){
+      if(gameoverEl.style.display==='grid') return;
+      finalScoreEl.textContent=score;
+      gameoverEl.style.display='grid';
+      canDrop=false;
+    }
+
+    function setupInput(){
+      const preventIfUI = (e)=>{ if(e.target.closest('#gameover,header')) return true; return false; };
+
+      canvasHost.addEventListener('mousemove', (e)=>{
+        const rect=canvasHost.getBoundingClientRect();
+        currentX=clamp(e.clientX-rect.left,30,W-30);
+        guideDot.style.transform=`translateX(${currentX - W/2}px)`;
+      });
+
+      canvasHost.addEventListener('touchmove', (e)=>{
+        const rect = canvasHost.getBoundingClientRect();
+        const t = e.touches[0];
+        currentX = clamp(t.clientX - rect.left, 30, W-30);
+        guideDot.style.transform = `translateX(${currentX - W/2}px)`;
+      }, {passive:true});
+
+      canvasHost.addEventListener('touchend', (e)=>{ if(preventIfUI(e)) return; e.preventDefault(); drop(e); }, {passive:false});
+      canvasHost.addEventListener('click', (e)=>{ if(preventIfUI(e)) return; drop(e); });
+
+      window.addEventListener('keydown',(e)=>{
+        if(e.code==='Space'||e.code==='Enter') drop(e);
+        if(e.code==='ArrowLeft'){ currentX = clamp(currentX-18,30,W-30); guideDot.style.transform=`translateX(${currentX - W/2}px)`; }
+        if(e.code==='ArrowRight'){ currentX = clamp(currentX+18,30,W-30); guideDot.style.transform=`translateX(${currentX - W/2}px)`; }
+        if(e.code==='KeyR') reset();
+      });
+
+      retryBtn.addEventListener('click', reset);
+      againBtn.addEventListener('click', reset);
+    }
+
+    function clamp(v,min,max){ return Math.max(min, Math.min(max,v)); }
+
+    function reset(){
+      Composite.clear(engine.world,false);
+      score=0; scoreEl.textContent='0'; canDrop=true; currentX=W/2;
+      nextQueue=[randIx(),randIx()];
+      gameoverEl.style.display='none';
+      updateNext(); guideDot.style.transform=`translateX(0px)`; buildBounds();
+      watchdogStart();
+    }
+
+    function start(){
+      Render.run(render); Runner.run(runner,engine);
+      setupEvents(); setupInput(); renderLegend(); reset();
+      window.addEventListener('resize', ()=>{});
+    }
+    start();
+  }
+
+  tryLoad();
+})();
+</script>
+</body>
+</html>
